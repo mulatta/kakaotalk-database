@@ -20,6 +20,11 @@ Counts describe this snapshot only. No identifiers, names, bodies, URL values,
 keys, or raw payloads are committed. Aggregate queries, payload parsing and
 duplicate-key comparisons were performed privately on the plaintext copy.
 
+The focused follow-up on pending replacement, stored edits/deletions and polling
+recovery limits is in [observer-limits.md](observer-limits.md). It includes
+feed-to-target correlations and synthetic WAL counterexamples, not live native
+mutation acceptance.
+
 ## Priority and completion matrix
 
 | Priority | Area | Established in this pass | Still open |
