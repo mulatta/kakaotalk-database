@@ -529,6 +529,9 @@ These are reverse-engineered descriptions, not authoritative API contracts.
 
 ## Open work
 
+See [investigation findings and acceptance gates](db-investigation.md) for the
+next evidence layer.
+
 Message state transitions, edits/deletions, room-scoped profiles, reply content,
 card/supplement semantics, and reaction/message metadata require further work.
 Static observations can establish structure; controlled before/after experiments
