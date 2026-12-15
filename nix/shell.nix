@@ -8,6 +8,7 @@
       rustc
       rustfmt
     ];
+    buildInputs = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.openssl ];
     RUST_SRC_PATH = pkgs.rustPlatform.rustLibSrc;
   };
 }

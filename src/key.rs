@@ -21,7 +21,7 @@ impl PlatformUuid {
 pub struct DatabaseName(pub String);
 
 #[derive(Clone)]
-pub struct Key(#[cfg_attr(not(test), expect(dead_code))] pub(crate) String);
+pub struct Key(pub(crate) String);
 
 impl fmt::Debug for Key {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
