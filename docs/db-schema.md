@@ -262,6 +262,36 @@ Indexes:
 - `idx_chatMessage_logId`: (`logId`); non-unique.
 - `sqlite_autoindex_NTChatMessage_1`: (`chatId`, `logId`, `msgId`); unique.
 
+#### `status` values
+
+The app binary (Mac 26.10.0) embeds its `CREATE TABLE` statement, which
+declares `status INTEGER NOT NULL DEFAULT -6, /* NTChatMessageStatusCreated */`.
+The enum is `NTChatMessageStatus`; no other member names appear as strings in
+the binary. The other meanings below come from the live experiments in
+[observer-limits.md](observer-limits.md#controlled-self-chat-experiment) and
+the public sources named in the last column.
+
+| Value | Meaning | Confidence | Evidence |
+|---:|---|---|---|
+| -6 | Created; column default | Named | Binary SQL comment |
+| -2 | Send failed | Observed once | Offline send; no automatic retry followed |
+| 0 | Sending; row still has `logId = Int64.max` | Observed once | Offline send and resend |
+| 1 | Sent from this Mac | Observed | Every Mac send; once changed to 4 later, cause unknown |
+| 2 | Deleted for me; row and body stay | Observed | Delete-for-me; same reading in [kakaotalk-mcp-korea] |
+| 3 | Received by live delivery | Working reading | Live arrival in a group room; mooo [membership trace] and [group creation trace] describe received logs processed with status 3 |
+| 4 | Received by catch-up sync | Working reading | Messages fetched at app start; 3 and 4 form contiguous runs |
+| 5 | System feed row (`type = 0`) | Observed | Edit and delete feeds; same reading in [kakaotalk-mcp-korea] |
+
+Status 7 also occurs in the static snapshot (11 rows) and is unexplained.
+Status 3 is not "currently unread": rows behind the room's read position and
+rows authored by the account keep it. A reader should keep the raw value,
+treat 0 and -2 as unconfirmed, 2 as hidden, and not derive read state from
+3 or 4.
+
+[kakaotalk-mcp-korea]: https://github.com/gayratjon-02/kakaotalk-mcp-korea/blob/5861a6adec2e5e484530b2e1df0588c9bc1ed305/src/libs/database/message-verify.ts
+[membership trace]: https://github.com/frrad/mooo/blob/cffe9655b0abe364c78fab74fff68a7d1a963292/research/bridge/GROUP-MEMBERSHIP.md
+[group creation trace]: https://github.com/frrad/mooo/blob/cffe9655b0abe364c78fab74fff68a7d1a963292/research/bridge/MATRIX-GROUP-CREATION.md
+
 ### `NTChatMeta`
 
 | Column | Declared type | PK | NN |

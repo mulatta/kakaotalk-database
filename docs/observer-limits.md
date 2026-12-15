@@ -1,8 +1,9 @@
 # Send state, existing-message changes and recovery limits
 
 Follow-up investigation, 2026-10-18 (Asia/Seoul). This narrows the first three
-priorities in [db-investigation.md](db-investigation.md). It does not report a
-live send/edit/delete experiment against the user's account.
+priorities in [db-investigation.md](db-investigation.md). The live self-chat
+experiment of 2026-12-15 is recorded in
+[Controlled self-chat experiment](#controlled-self-chat-experiment).
 
 ## What "existing-message modification/deletion" means
 
@@ -191,22 +192,197 @@ The size/frequency of historical reconciliation, output acknowledgement contract
 and retention limits remain design decisions. No full-history guarantee follows
 from the existing one-snapshot evidence.
 
+## Controlled self-chat experiment
+
+Run on 2026-12-15 (Asia/Seoul) against KakaoTalk Mac 26.10.0 while the app was
+running. The user performed each action by hand in the self-chat room, once,
+with text starting `KKP-TEST`. A private probe read the live encrypted DB
+read-only every 0.25 s and recorded row diffs for that room's latest 200
+messages, its `NTChatLogMeta` rows and its `NTChatRoom` positions. Bodies other
+than the synthetic texts were reduced to length and hash. No identifiers or
+logs are committed.
+
+### Send
+
+- The message row appeared once, already carrying its final positive `logId`
+  and a positive `msgId`, with `status = 1`. No `logId = Int64.max` row and no
+  second row were seen at 0.25 s resolution. The offline send below shows that
+  a pending row does exist; online it lasts less than one poll.
+- `NTChatRoom.lastLogId`, `lastUserLogId` and `lastMChatLogId` moved to the new
+  log in the same poll. `lastSeenLogId` and `lastSyncLogId` followed about 7 s
+  later.
+- For the first message, `status` changed from 1 to 4 and `sentAt` moved by one
+  second, about 8 s after insertion. The second message received the same room
+  position updates but stayed at `status = 1` until it was deleted. Status 4
+  therefore does not mean "synchronized" on this evidence alone.
+
+### Edit
+
+- The target row was updated in place: same storage key, new `message`,
+  `revision` 0 to 1.
+- `extra` gained `modifyHistory`. After one edit it held `initMessage` (the
+  original text). After a second edit it held `initMessage`, `lastRevision`
+  and `lastMessage` (the previous version). Intermediate versions beyond these
+  two are not retained in this field.
+- A type-0 row with `subType = 25`, `status = 5`, `msgId = 0` and a new
+  positive `logId` appeared in the same poll as the target update. Its
+  `message` JSON was `feedType = 25`, the target `logId`, `targetRevision`
+  equal to the new target revision, and `hidden = true`. This confirms the
+  feed-25 edit reading from the static correlation.
+- `NTChatRoom.lastLogId` did not move to the feed row.
+
+### Delete for me
+
+The self-chat offers only "delete for me"; delete-for-everyone was not
+available and was not tested.
+
+- The row was not removed. Its `message` stayed stored and readable.
+- Only `status` changed, from 1 to 2. No `0x4000` bit, no revision change and
+  no feed row appeared. The 63 status-2 rows in the static snapshot fit this
+  reading.
+- `NTChatRoom.lastUserLogId` and `lastUpdatedAt` reverted to the previous
+  visible message.
+
+### Observer stopped, then restarted
+
+The probe was stopped, the earlier message was edited a second time, and the
+DB was read again. The new feed-25 row had a `logId` above the last position
+seen before the stop. Reading from that position found it, and re-reading its
+target returned the current text and `revision = 2`. The room's `lastLogId`
+still named the deleted-for-me message, so room positions alone did not reveal
+the edit.
+
+### App stopped, changes made on another device
+
+With the probe running, the Mac app was quit. On the user's phone, in the same
+self-chat, a new message was sent and edited once, and the earlier message
+(already deleted-for-me on the Mac) was edited a third time. The Mac app was
+then started without opening the room.
+
+- The new message arrived as one row already in its edited state:
+  `revision = 1`, the edited text, `status = 4` and no `extra`. The original
+  text never reached the Mac DB, so the observer cannot recover it.
+- Its `msgId` came from a different range than Mac-sent messages. `msgId` is
+  a per-client value, not a cross-device identity.
+- Two feed-25 rows arrived about 1.3 s after the new message, one for each
+  edit, with their own increasing `logId` values.
+- `NTChatRoom.lastLogId` and `lastSeenLogId` jumped to the newest feed position
+  in the same poll as the new message row, before the feed rows existed. A
+  room position can run ahead of the rows it names.
+- The deleted-for-me message received the remote edit: new text, `revision = 3`
+  and an updated `modifyHistory`. Its `status` stayed 2, so it stays hidden on
+  the Mac. Its `contentFlag` changed from 100 to 0; the meaning is unknown.
+- An existing feed row's `sentAt` moved by one second during the sync.
+  Timestamps of stored rows are not immutable.
+
+### Send while offline, then manual resend
+
+With the Mac's network off, one message was sent. The app showed a popup about
+a temporary or network failure. The network was turned back on and, after
+about 50 s with no automatic retry, the user pressed resend once.
+
+- The send inserted a pending row: `logId = Int64.max`, `prevId = 0`,
+  `status = 0`, `readAt = 0`, a fractional `sentAt`, a new positive `msgId`.
+- About 1.6 s later its `status` changed from 0 to -2. Nothing else changed
+  while it stayed failed, including after the network returned.
+- Resend set `status` from -2 to 0. About 0.3 s later the pending row was
+  deleted and a new row inserted in the same poll: real `logId`, `prevId` of
+  the previous room log, the **same `msgId`**, `status = 1`, the resend time as
+  `sentAt`.
+- `NTChatRoom` positions moved only with the confirmed row.
+
+Confirmation is a replacement across storage keys, not an update of the
+pending row, as the mooo traces reported. Within one room, `msgId` links the
+pending and confirmed rows. Observed send states are 0 (pending), -2 (failed)
+and 1 (sent from this Mac).
+
+### Delete for everyone, static audit of one group room
+
+The self-chat cannot delete for everyone, so this was not performed live.
+Instead the same probe counted existing rows in one seven-member group room
+where members had deleted many messages for everyone. Only counts were read.
+
+- 13,284 rows carry the `0x4000` type bit and 13,284 feed-14 rows exist.
+  Every feed names a distinct stored target that carries the bit; none is
+  missing. Every feed has a later `logId` than its target.
+- Every deleted row still holds its content: text, attachment or both. Six
+  were edited before deletion and still hold `extra.modifyHistory`.
+- Deleted targets keep their `status` (1, 3 or 4). Deletion for everyone does
+  not use `status = 2`, which marked delete-for-me above.
+- Feed-14 JSON has `feedType`, `logId`, `hidden = true` and `byHost`. In this
+  room `byHost` is always false and the feed author always equals the target
+  author: members deleted only their own messages.
+- The longest gap from send to delete was just under 24 hours.
+
+### Live delete for everyone and status 3 versus 4
+
+In the same group room, with the Mac app running and the room closed, the user
+sent one short message from the phone and deleted it for everyone about 20 s
+later.
+
+- The message arrived with `status = 3`. `lastLogId`, `lastUserLogId` and
+  `lastMChatLogId` moved with it; `lastSeenLogId` did not.
+- The deletion landed in one poll: the target's `type` gained `0x4000`, its
+  `extra` changed from null to `{"byHost": false}`, and a feed-14 row was
+  inserted. The body stayed stored.
+- Opening the room on the Mac moved `lastSeenLogId`, `lastSyncLogId` and
+  `lastMChatLogId` to the feed row. No message `status` changed. This alone
+  says little: the only new message was the user's own, which is never
+  unread, and no other unread message existed before opening.
+- Status 3 still does not mean "currently unread". After opening, every row
+  lies at or before `lastSeenLogId`, yet the room keeps thousands of status-3
+  rows, 1,454 of them authored by the user.
+
+Across this room, rows with status 3 and 4 form 992 contiguous runs in log
+order rather than an even mix. A message that reached the Mac while the app
+was running arrived as 3. Messages that the app fetched at startup after
+being quit, in the self-chat test above, arrived as 4. A working reading is
+that 3 marks live delivery and 4 marks catch-up sync. It is not confirmed,
+and it does not explain the first Mac-sent message moving from 1 to 4.
+
+### Consequences
+
+- Hide a row when `type & 0x4000` is set or `status = 2`, and drop its
+  `message`, `attachment` and `extra` from any export.
+- Exclude `logId = Int64.max` rows from the insertion cursor. Report pending
+  and failed sends separately, if at all, keyed by `(chatId, msgId)`, and drop
+  them when a confirmed row with the same `msgId` appears.
+- An insertion cursor plus feed-25 handling recovers edits made while the
+  observer is stopped, as long as the feed row is retained.
+- A cursor must come from rows actually read, not from `NTChatRoom` positions,
+  which can name rows not yet written.
+- Changes made while the app is offline arrive collapsed: only the state at
+  sync time is stored, plus one feed row per edit.
+- A remote edit to a locally hidden message keeps it hidden. The reader must
+  apply the edit without un-hiding the row.
+- Delete-for-me creates no new position. Detecting it requires re-reading
+  `status` of already delivered rows.
+- `extra.modifyHistory` holds earlier message text. Export filtering must cover
+  it in addition to deletion-marked and status-2 rows.
+
 ## What needs a controlled native experiment next
 
 The remaining priority is not more name guessing from static rows. It is a
-small approved experiment with before/after captures:
+small approved experiment with before/after captures. Items 1, 2, 4, 5 and 6 were
+done in the self-chat experiment above.
 
 1. Send one synthetic self-chat text; compare pending and confirmed storage
    keys, status and echo behavior. If pending is too brief to observe, record that
    limitation rather than inducing a failure without permission.
+   Done, including one offline failure and manual resend.
 1. Edit it once; compare target, revision and event/feed rows.
 1. Delete another synthetic message for everyone; verify retained data and feed.
+   This needs a room with another participant, because the self-chat lacks it.
+   Done once in a group room, from the phone; see above.
 1. Separately test delete-for-me; distinguish removal from hiding/state changes.
 1. Stop the observer while the app remains active, perform one approved change,
    then restart the observer to test retained-state recovery.
 1. Separately stop the app and change content from another authorized device;
    this tests app synchronization, not just observer restart. Opening the room
    can affect read state and requires separate agreement.
+1. Find what moves a sent message from `status = 1` to 4, and confirm
+   whether 3 and 4 mean live delivery and catch-up sync.
+1. Find what `contentFlag` 100 and 0 mean.
 
 Each mutation should be recorded once and confirmed before proceeding. No
 automatic retry or manipulation of production messages is authorized here.

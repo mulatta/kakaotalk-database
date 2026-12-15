@@ -22,8 +22,10 @@ duplicate-key comparisons were performed privately on the plaintext copy.
 
 The focused follow-up on pending replacement, stored edits/deletions and polling
 recovery limits is in [observer-limits.md](observer-limits.md). It includes
-feed-to-target correlations and synthetic WAL counterexamples, not live native
-mutation acceptance.
+feed-to-target correlations, synthetic WAL counterexamples, and a live
+self-chat experiment covering send, offline failure and resend, edit,
+delete-for-me, observer restart and changes made on another device while the
+app was stopped.
 
 ## Priority and completion matrix
 
