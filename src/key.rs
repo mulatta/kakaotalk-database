@@ -1,4 +1,6 @@
 use std::fmt;
+use std::io;
+use std::process::Command;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -27,6 +29,35 @@ impl fmt::Debug for Key {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Key(<redacted>)")
     }
+}
+
+pub fn platform_uuid() -> io::Result<PlatformUuid> {
+    let output = Command::new("/usr/sbin/ioreg")
+        .args(["-rd1", "-c", "IOPlatformExpertDevice"])
+        .output()?;
+    if !output.status.success() {
+        return Err(io::Error::other(format!("ioreg failed: {}", output.status)));
+    }
+    parse_ioreg(&String::from_utf8_lossy(&output.stdout)).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "ioreg output has no IOPlatformUUID",
+        )
+    })
+}
+
+fn parse_ioreg(output: &str) -> Option<PlatformUuid> {
+    output.lines().find_map(|line| {
+        let value = line
+            .trim()
+            .strip_prefix("\"IOPlatformUUID\"")?
+            .trim_start()
+            .strip_prefix('=')?
+            .trim_start()
+            .strip_prefix('"')?
+            .strip_suffix('"')?;
+        PlatformUuid::new(value)
+    })
 }
 
 pub fn derive(user: UserId, uuid: &PlatformUuid) -> (DatabaseName, Key) {
@@ -108,6 +139,38 @@ mod tests {
         ] {
             assert_eq!(PlatformUuid::new(uuid), None, "{uuid}");
         }
+    }
+
+    const IOREG: &str = r#"+-o Synthetic  <class IOPlatformExpertDevice, id 0x100000001, registered, matched, active, busy 0 (1 ms), retain 30>
+    {
+      "IOPlatformSerialNumber" = "SYNTHETIC00"
+      "compatible" = <"Synthetic1,1">
+      "IOPlatformUUID" = "01234567-89AB-CDEF-0123-456789ABCDEF"
+      "model" = <"Synthetic1,1">
+    }
+"#;
+
+    #[test]
+    fn ioreg_output_yields_platform_uuid() {
+        assert_eq!(
+            parse_ioreg(IOREG),
+            PlatformUuid::new("01234567-89AB-CDEF-0123-456789ABCDEF")
+        );
+    }
+
+    #[test]
+    fn ioreg_output_without_uuid_yields_none() {
+        let without: String = IOREG
+            .lines()
+            .filter(|line| !line.contains("IOPlatformUUID"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(parse_ioreg(&without), None);
+        assert_eq!(parse_ioreg(""), None);
+        assert_eq!(
+            parse_ioreg(r#"      "IOPlatformUUID" = "not-a-uuid""#),
+            None
+        );
     }
 
     #[test]
