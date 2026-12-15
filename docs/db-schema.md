@@ -52,6 +52,11 @@ join or an arbitrary first room row. `NTMultiProfile` adds a separate profile ID
 - Ordinary `sentAt` is consistent with Unix seconds. Do not reuse that unit for
   attachment expiry: ordinary file `attachment.expire` is milliseconds, while
   the observed signed URL's `expires` parameter is seconds.
+- `readAt` and `sentAt` are declared `INTEGER` but some rows store them as
+  `REAL` with a fractional part: about one row in five for `readAt`, and about twenty
+  rows for `sentAt`, on confirmed rows as well as pending ones. Every
+  other `INTEGER` column of `NTChatMessage` holds only integers. A reader that
+  expects integers must cast these two columns.
 
 `logId = 9223372036854775807` has been reported as a pending-send placeholder in
 kakaocli's upstream PR #17. Exclude it from confirmed-message cursors; that
